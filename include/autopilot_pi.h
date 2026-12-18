@@ -140,10 +140,14 @@ public:
       void SendIncrementTen();
       void SendDecrementOne();
       void SendDecrementTen();
-      bool EnableEVOEvents();
+      bool EnableEVOEvents(bool interactive = true);
       bool EnableSMARTPILOTN2KEvents();
       void DisableSMARTPILOTN2KEvents();
       void DisableEVOEvents();
+      void DisableN2KEvents();
+      void StartDialog();   // make and maybe show the dialog after Init()
+      void MakeDialog();
+      void RemoveDialog();
       void GetParameterResponse(int Value);
       void GetParameterWindTrim(int Value);
       void GetParameterRudderGain(int Value);
@@ -246,16 +250,16 @@ private:
 	  raymarine_autopilot_pi *plugin;
 
       // Thanks for that from AutoTrackRaymarine Plugin !
-      void HandleN2K_65360(ObservedEvt ev); // Pilot heading
-      void HandleN2K_126208(ObservedEvt ev); // Set Set pilot heading or set auto/standby
-      void HandleN2K_126720(ObservedEvt ev); // From EV1 indicating auto or standby state  ... and more !!!
-      void HandleN2K_65379(ObservedEvt ev); // Pilot State
-      void HandleN2K_65288(ObservedEvt ev); // Pilot Alarm
-      void HandleN2K_65359(ObservedEvt ev); // Vessel heading, proprietary
-      void HandleN2K_127250(ObservedEvt ev); // Vessel heading, standerd NMEA2000 
-      void HandleN2K_129026(ObservedEvt ev); // COG SOG for AutoCOG 
-      void HandleN2K_126992(ObservedEvt ev); // SystemTime
-      void HandleN2K_129029(ObservedEvt ev); // Position
+      void HandleN2K_65360(ObservedEvt& ev); // Pilot heading
+      void HandleN2K_126208(ObservedEvt& ev); // Set Set pilot heading or set auto/standby
+      void HandleN2K_126720(ObservedEvt& ev); // From EV1 indicating auto or standby state  ... and more !!!
+      void HandleN2K_65379(ObservedEvt& ev); // Pilot State
+      void HandleN2K_65288(ObservedEvt& ev); // Pilot Alarm
+      void HandleN2K_65359(ObservedEvt& ev); // Vessel heading, proprietary
+      void HandleN2K_127250(ObservedEvt& ev); // Vessel heading, standerd NMEA2000 
+      void HandleN2K_129026(ObservedEvt& ev); // COG SOG for AutoCOG 
+      void HandleN2K_126992(ObservedEvt& ev); // SystemTime
+      void HandleN2K_129029(ObservedEvt& ev); // Position
 
       std::shared_ptr<ObservableListener> listener_65360;  // Autopilot heading if auto
       std::shared_ptr<ObservableListener> listener_126208; // Set pilot heading or set auto/standby
@@ -299,6 +303,7 @@ private:
       // Icons
       wxString          m_shareLocn;
       int               inParameterSettingMode;
+      bool              m_bActive;  // between Init() and DeInit()
 };
 
 class N2kContainer

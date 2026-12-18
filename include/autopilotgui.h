@@ -30,10 +30,6 @@
 #include <wx/stattext.h>
 #include <wx/slider.h>
 
-#ifdef __OCPN__ANDROID__
-#include <wx/qt/private/wxQtGesture.h>
-#endif
-
 ///////////////////////////////////////////////////////////////////////////
 
 
@@ -92,10 +88,11 @@ class m_dialog : public wxDialog
 
 	protected:
 		virtual void OnCloseButton(wxCommandEvent& event) { event.Skip(); }
-		void OnTitlePan(wxQT_PanGestureEvent& event);
 		void OnTitleMouse(wxMouseEvent& event);
+		void OnTitleCaptureLost(wxMouseCaptureLostEvent& event);
 		void StartDrag(wxPoint mouse);
 		void DragTo(wxPoint mouse);
+		void EndDrag();
 		void MoveOnScreen(wxPoint pos);
 		bool m_dragging;
 		wxPoint m_dragPos, m_dragMouse;

@@ -33,6 +33,18 @@
 #include "autopilotgui_impl.h"
 #include "autopilotgui.h"
 
+// NMEA2000 event types. Defined once here, so Unbind() finds what Bind() added.
+wxDEFINE_EVENT(EVT_N2K_129026, ObservedEvt);  // COG SOG rapid
+wxDEFINE_EVENT(EVT_N2K_127250, ObservedEvt);  // Heading
+wxDEFINE_EVENT(EVT_N2K_126992, ObservedEvt);  // System time
+wxDEFINE_EVENT(EVT_N2K_129029, ObservedEvt);  // Position
+wxDEFINE_EVENT(EVT_N2K_65360, ObservedEvt);   // Pilot heading
+wxDEFINE_EVENT(EVT_N2K_126208, ObservedEvt);  // Set pilot heading or auto/standby
+wxDEFINE_EVENT(EVT_N2K_126720, ObservedEvt);  // Pilot state / keystroke
+wxDEFINE_EVENT(EVT_N2K_65379, ObservedEvt);   // Pilot state
+wxDEFINE_EVENT(EVT_N2K_65288, ObservedEvt);   // Pilot alarm
+wxDEFINE_EVENT(EVT_N2K_65359, ObservedEvt);   // Vessel heading, proprietary
+
 // the class factories, used to create and destroy instances of the PlugIn
 
 extern "C" DECL_EXP opencpn_plugin* create_pi(void *ppimgr)
@@ -68,6 +80,16 @@ raymarine_autopilot_pi::raymarine_autopilot_pi(void *ppimgr) :opencpn_plugin_118
 	  StandbySelfPressed = FALSE;
 	  LastCompassCourse = -1; // Nicht g?ltig
 	  NeedCompassCorrection = false;
+	  m_pDialog = NULL;
+	  p_Resettimer = NULL;
+	  p_GPSTimer = NULL;
+	  p_AutoCogTimer = NULL;
+	  pHandleN2k = NULL;
+	  m_leftclick_tool_id = -1;
+	  m_bActive = false;
+	  AutoCOGStatus = false;
+	  Autopilot_Status_toolbar = UNKNOWNSWITCH;
+	  Autopilot_Status_toolbar_COG = false;
 
 #ifdef PLUGIN_USE_SVG
       wxFileName fn;
@@ -176,6 +198,7 @@ int raymarine_autopilot_pi::Init(void)
 	  if (Skalefaktor < 1 || Skalefaktor > 2.1)
 		  Skalefaktor = 1;
 	  //    This PlugIn needs a toolbar icon, so request its insertion
+      m_leftclick_tool_id = -1;
       if (m_bautopilotShowIcon)
 #ifndef PLUGIN_USE_SVG
             m_leftclick_tool_id =
@@ -193,36 +216,21 @@ int raymarine_autopilot_pi::Init(void)
 #endif
       m_pDialog = NULL;
 	  DisplayShow = 0;
-	  m_pDialog = new Dlg(m_parent_window, Skalefaktor, DialogStyle);
-	  m_pDialog->plugin = this;
-	  m_pDialog->Move(wxPoint(m_route_dialog_x, m_route_dialog_y));
+      Autopilot_Status_toolbar = UNKNOWNSWITCH;
+      Autopilot_Status_toolbar_COG = false;
       ResetAUTOCOGValues();
-	  if (m_bShowautopilot) {
-		  m_pDialog->Show();
-		  if (NoStandbyCounter != 0)
-		  {
-			  m_pDialog->SetBgTextStatusColor(wxColour(255, 128, 128));
-			  m_pDialog->SetBgTextCompassColor(wxColour(255, 128, 128));
-		  }
-		  SetAutopilotparametersChangeable();
-		  // 
-		  if (NULL == p_Resettimer)
-		  {
-			  p_Resettimer = new localTimer(this);
-			  p_Resettimer->StartOnce(12000);
-		  }		  
-	  }
-	  else
-	  {
-		  m_pDialog->Hide();
-		  if (NULL != p_Resettimer)
-		  {
-			  p_Resettimer->Stop();
-			  delete p_Resettimer;
-			  p_Resettimer = NULL;
-		  }
-	  }
-      SetToolbarItemState(m_leftclick_tool_id, m_bShowautopilot);
+      m_bActive = true;
+      // No window is made or shown inside Init().
+#ifdef __OCPN__ANDROID__
+      // On Android the dialog is made on the first tap of the toolbar button.
+      m_bShowautopilot = false;
+#else
+      // Make the dialog, and show it if it was open last time, once Init()
+      // has returned.
+      CallAfter(&raymarine_autopilot_pi::StartDialog);
+#endif
+      if (m_leftclick_tool_id != -1)
+          SetToolbarItemState(m_leftclick_tool_id, m_bShowautopilot);
       // initialize NavMsg listeners
       //-----------------------------
       Received_65379 = false;
@@ -248,28 +256,20 @@ int raymarine_autopilot_pi::Init(void)
       if (pHandleN2k != NULL) // NMEA2000 Connection is avalibal
       {
           // COG SOG rapid   PGN 129026
-          wxDEFINE_EVENT(EVT_N2K_129026, ObservedEvt);
-          NMEA2000Id id_129026 = NMEA2000Id(129026);
-          listener_129026 = std::move(GetListener(id_129026, EVT_N2K_129026, this));
-          Bind(EVT_N2K_129026, [&](ObservedEvt ev) { HandleN2K_129026(ev); });
+          listener_129026 = GetListener(NMEA2000Id(129026), EVT_N2K_129026, this);
+          Bind(EVT_N2K_129026, &raymarine_autopilot_pi::HandleN2K_129026, this);
 
           // Heading PGN 127250
-          wxDEFINE_EVENT(EVT_N2K_127250, ObservedEvt);
-          NMEA2000Id id_127250 = NMEA2000Id(127250);
-          listener_127250 = std::move(GetListener(id_127250, EVT_N2K_127250, this));
-          Bind(EVT_N2K_127250, [&](ObservedEvt ev) { HandleN2K_127250(ev); });
+          listener_127250 = GetListener(NMEA2000Id(127250), EVT_N2K_127250, this);
+          Bind(EVT_N2K_127250, &raymarine_autopilot_pi::HandleN2K_127250, this);
 
           // SystemTime
-          wxDEFINE_EVENT(EVT_N2K_126992, ObservedEvt);
-          NMEA2000Id id_126992 = NMEA2000Id(126992);
-          listener_126992 = std::move(GetListener(id_126992, EVT_N2K_126992, this));
-          Bind(EVT_N2K_126992, [&](ObservedEvt ev) { HandleN2K_126992(ev); });
+          listener_126992 = GetListener(NMEA2000Id(126992), EVT_N2K_126992, this);
+          Bind(EVT_N2K_126992, &raymarine_autopilot_pi::HandleN2K_126992, this);
 
           // Position
-          wxDEFINE_EVENT(EVT_N2K_129029, ObservedEvt);
-          NMEA2000Id id_129029 = NMEA2000Id(129029);
-          listener_129029 = std::move(GetListener(id_129029, EVT_N2K_129029, this));
-          Bind(EVT_N2K_129029, [&](ObservedEvt ev) { HandleN2K_129029(ev); });
+          listener_129029 = GetListener(NMEA2000Id(129029), EVT_N2K_129029, this);
+          Bind(EVT_N2K_129029, &raymarine_autopilot_pi::HandleN2K_129029, this);
 
           std::vector<int> pgn_list = { 127258, 126208, 126720 };
 
@@ -278,71 +278,100 @@ int raymarine_autopilot_pi::Init(void)
           {
               RegisterTXPGNs(pH->HandleN2k, pgn_list);
               pH = pH->pNext;
-          }          
+          }
       }
       if (AutoPilotType == EVO)
-          EnableEVOEvents();
+          EnableEVOEvents(false);  // no message box inside Init()
       if (AutoPilotType == SMARTPILOTN2K)
           EnableSMARTPILOTN2KEvents();
-      /* if (GiveSound) {      
-          wxString fn = GetPluginDataDir("raymarine_autopilot_pi") +
-                        wxFileName::GetPathSeparator() + _T("data") +
-                        wxFileName::GetPathSeparator() + _T("Startup-Autopilotplugin.wav");      
-          PlugInPlaySound(fn);
-          wxSleep(1);
-      } */
       return (WANTS_PREFERENCES |
 		      WANTS_TOOLBAR_CALLBACK |
 		      WANTS_NMEA_EVENTS |
 			  WANTS_NMEA_SENTENCES |
-			  WANTS_PLUGIN_MESSAGING);	  
+			  WANTS_PLUGIN_MESSAGING);
 }
 
+// Make the dialog, and show it if it was open last time. Runs after Init().
+void raymarine_autopilot_pi::StartDialog()
+{
+    if (!m_bActive || m_pDialog != NULL)  // disabled meanwhile, or made already
+        return;
+    MakeDialog();
+    if (m_bShowautopilot)
+    {
+        m_pDialog->Show();
+        if (NoStandbyCounter != 0)
+        {
+            m_pDialog->SetBgTextStatusColor(wxColour(255, 128, 128));
+            m_pDialog->SetBgTextCompassColor(wxColour(255, 128, 128));
+        }
+        SetAutopilotparametersChangeable();
+        if (NULL == p_Resettimer)
+        {
+            p_Resettimer = new localTimer(this);
+            p_Resettimer->StartOnce(12000);
+        }
+    }
+    Autopilot_Status_toolbar = UNKNOWNSWITCH;
+    CacheSetToolbarToolBitmaps();
+}
 
-bool raymarine_autopilot_pi::EnableEVOEvents()
+void raymarine_autopilot_pi::MakeDialog()
+{
+    if (m_pDialog != NULL)
+        return;
+    m_pDialog = new Dlg(m_parent_window, Skalefaktor, DialogStyle);
+    m_pDialog->plugin = this;
+    m_pDialog->Move(wxPoint(m_route_dialog_x, m_route_dialog_y));
+}
+
+// Hide the dialog and let wx delete it once no event of its own is running.
+void raymarine_autopilot_pi::RemoveDialog()
+{
+    if (m_pDialog == NULL)
+        return;
+    Dlg* dlg = m_pDialog;
+    m_pDialog = NULL;
+    dlg->Hide();
+    dlg->Destroy();
+}
+
+bool raymarine_autopilot_pi::EnableEVOEvents(bool interactive)
 {
     if (pHandleN2k == NULL) // No NMEA2000 Connection in OpenCPN defined
     {
         AutoPilotType = SMARTPILOT;
-        wxMessageBox(_("For use EVO Pilot, define NMEA2000/SeatalkNG connection and restart OpenCPN"));
+        wxString msg = _("For use EVO Pilot, define NMEA2000/SeatalkNG connection and restart OpenCPN");
+        if (interactive)
+            wxMessageBox(msg);
+        else
+            wxLogMessage(msg);
         return false;
     }
 
     // Pilot heading
-    wxDEFINE_EVENT(EVT_N2K_65360, ObservedEvt);
-    NMEA2000Id id_65360 = NMEA2000Id(65360);
-    listener_65360 = std::move(GetListener(id_65360, EVT_N2K_65360, this));
-    Bind(EVT_N2K_65360, [&](ObservedEvt ev) { HandleN2K_65360(ev); });
+    listener_65360 = GetListener(NMEA2000Id(65360), EVT_N2K_65360, this);
+    Bind(EVT_N2K_65360, &raymarine_autopilot_pi::HandleN2K_65360, this);
 
     // Set Set pilot heading or set auto/standby
-    wxDEFINE_EVENT(EVT_N2K_126208, ObservedEvt);
-    NMEA2000Id id_126208 = NMEA2000Id(126208);
-    listener_126208 = std::move(GetListener(id_126208, EVT_N2K_126208, this));
-    Bind(EVT_N2K_126208, [&](ObservedEvt ev) { HandleN2K_126208(ev); });
+    listener_126208 = GetListener(NMEA2000Id(126208), EVT_N2K_126208, this);
+    Bind(EVT_N2K_126208, &raymarine_autopilot_pi::HandleN2K_126208, this);
 
     // From EV1 indicating auto or standby state ... Is this only from Seatlak SeatalkNG translaterfrom Raymarine ???
-    wxDEFINE_EVENT(EVT_N2K_126720, ObservedEvt);
-    NMEA2000Id id_126720 = NMEA2000Id(126720);
-    listener_126720 = std::move(GetListener(id_126720, EVT_N2K_126720, this));
-    Bind(EVT_N2K_126720, [&](ObservedEvt ev) { HandleN2K_126720(ev); });
+    listener_126720 = GetListener(NMEA2000Id(126720), EVT_N2K_126720, this);
+    Bind(EVT_N2K_126720, &raymarine_autopilot_pi::HandleN2K_126720, this);
 
     // From EV1 Pilotstate
-    wxDEFINE_EVENT(EVT_N2K_65379, ObservedEvt);
-    NMEA2000Id id_65379 = NMEA2000Id(65379);
-    listener_65379 = std::move(GetListener(id_65379, EVT_N2K_65379, this));
-    Bind(EVT_N2K_65379, [&](ObservedEvt ev) { HandleN2K_65379(ev); });
+    listener_65379 = GetListener(NMEA2000Id(65379), EVT_N2K_65379, this);
+    Bind(EVT_N2K_65379, &raymarine_autopilot_pi::HandleN2K_65379, this);
 
     // From EV1 PilotAlarm
-    wxDEFINE_EVENT(EVT_N2K_65288, ObservedEvt);
-    NMEA2000Id id_65288 = NMEA2000Id(65288);
-    listener_65288 = std::move(GetListener(id_65288, EVT_N2K_65288, this));
-    Bind(EVT_N2K_65288, [&](ObservedEvt ev) { HandleN2K_65288(ev); });
+    listener_65288 = GetListener(NMEA2000Id(65288), EVT_N2K_65288, this);
+    Bind(EVT_N2K_65288, &raymarine_autopilot_pi::HandleN2K_65288, this);
 
     // Vessel heading, proprietary
-    wxDEFINE_EVENT(EVT_N2K_65359, ObservedEvt);
-    NMEA2000Id id_65359 = NMEA2000Id(65359);
-    listener_65359 = std::move(GetListener(id_65359, EVT_N2K_65359, this));
-    Bind(EVT_N2K_65359, [&](ObservedEvt ev) { HandleN2K_65359(ev); });
+    listener_65359 = GetListener(NMEA2000Id(65359), EVT_N2K_65359, this);
+    Bind(EVT_N2K_65359, &raymarine_autopilot_pi::HandleN2K_65359, this);
     return true;
 }
 
@@ -350,16 +379,15 @@ bool raymarine_autopilot_pi::EnableSMARTPILOTN2KEvents()
 {
   // Pilotstate .... Is this only from Seatalk
   // SeatalkNG translater from Raymarine
-  wxDEFINE_EVENT(EVT_N2K_126720, ObservedEvt);
-  NMEA2000Id id_126720 = NMEA2000Id(126720);
-  listener_126720 = std::move(GetListener(id_126720, EVT_N2K_126720, this));
-  Bind(EVT_N2K_126720, [&](ObservedEvt ev) { HandleN2K_126720(ev); });  
+  listener_126720 = GetListener(NMEA2000Id(126720), EVT_N2K_126720, this);
+  Bind(EVT_N2K_126720, &raymarine_autopilot_pi::HandleN2K_126720, this);
 
   return true;
 }
 
 bool raymarine_autopilot_pi::DeInit(void)
 {
+      m_bActive = false;
       //    Record the dialog position
       if (NULL != m_pDialog)
       {
@@ -367,12 +395,10 @@ bool raymarine_autopilot_pi::DeInit(void)
             wxPoint p = m_pDialog->GetPosition();
             SetCalculatorDialogX(p.x);
             SetCalculatorDialogY(p.y);
-            m_pDialog->Close();
-            delete m_pDialog;
-            m_pDialog = NULL;
-			// m_bShowautopilot = false;
-			SetToolbarItemState( m_leftclick_tool_id, m_bShowautopilot );
-      }      
+            RemoveDialog();
+            if (m_leftclick_tool_id != -1)
+                SetToolbarItemState( m_leftclick_tool_id, m_bShowautopilot );
+      }
 	  if (NULL != p_Resettimer)
 	  {
 		  p_Resettimer->Stop();
@@ -391,55 +417,54 @@ bool raymarine_autopilot_pi::DeInit(void)
           delete p_AutoCogTimer;
           p_AutoCogTimer = NULL;
       }
+      // Stop the NMEA2000 events before the connection list goes
+      DisableN2KEvents();
       if (pHandleN2k != NULL)
       {
           delete pHandleN2k;
           pHandleN2k = NULL;
       }
-      if (AutoPilotType == EVO)
-        DisableEVOEvents();
-      if (AutoPilotType == SMARTPILOTN2K)
-          DisableSMARTPILOTN2KEvents();
     SaveConfig();
-    RequestRefresh(m_parent_window); // refresh mainn window 
+    RequestRefresh(m_parent_window); // refresh mainn window
     return true;
+}
+
+// Unbind() with nothing bound does nothing, so these are safe to call always.
+void raymarine_autopilot_pi::DisableN2KEvents()
+{
+    DisableEVOEvents();
+    DisableSMARTPILOTN2KEvents();
+    Unbind(EVT_N2K_129026, &raymarine_autopilot_pi::HandleN2K_129026, this);
+    Unbind(EVT_N2K_127250, &raymarine_autopilot_pi::HandleN2K_127250, this);
+    Unbind(EVT_N2K_126992, &raymarine_autopilot_pi::HandleN2K_126992, this);
+    Unbind(EVT_N2K_129029, &raymarine_autopilot_pi::HandleN2K_129029, this);
+    listener_129026.reset();
+    listener_127250.reset();
+    listener_126992.reset();
+    listener_129029.reset();
 }
 
 void raymarine_autopilot_pi::DisableEVOEvents()
 {
-    if (pHandleN2k == NULL) // No NMEA2000 Connection in OpenCPN defined
-        return;
-
-    // Pilot heading
-    wxDEFINE_EVENT(EVT_N2K_65360, ObservedEvt);    
-    Unbind(EVT_N2K_65360, [&](ObservedEvt ev) { HandleN2K_65360(ev); });
-
-    // Set Set pilot heading or set auto/standby
-    wxDEFINE_EVENT(EVT_N2K_126208, ObservedEvt);    
-    Unbind(EVT_N2K_126208, [&](ObservedEvt ev) { HandleN2K_126208(ev); });
-
-    // From EV1 indicating auto or standby state ... Is this only from Seatlak SeatalkNG translaterfrom Raymarine ???
-    wxDEFINE_EVENT(EVT_N2K_126720, ObservedEvt);    
-    Unbind(EVT_N2K_126720, [&](ObservedEvt ev) { HandleN2K_126720(ev); });
-
-    // From EV1 Pilotstate
-    wxDEFINE_EVENT(EVT_N2K_65379, ObservedEvt);    
-    Unbind(EVT_N2K_65379, [&](ObservedEvt ev) { HandleN2K_65379(ev); });
-
-    // From EV1 PilotAlarm
-    wxDEFINE_EVENT(EVT_N2K_65288, ObservedEvt);    
-    Unbind(EVT_N2K_65288, [&](ObservedEvt ev) { HandleN2K_65288(ev); });
-
-    // Vessel heading, proprietary
-    wxDEFINE_EVENT(EVT_N2K_65359, ObservedEvt);    
-    Unbind(EVT_N2K_65359, [&](ObservedEvt ev) { HandleN2K_65359(ev); });
+    Unbind(EVT_N2K_65360, &raymarine_autopilot_pi::HandleN2K_65360, this);
+    Unbind(EVT_N2K_126208, &raymarine_autopilot_pi::HandleN2K_126208, this);
+    Unbind(EVT_N2K_126720, &raymarine_autopilot_pi::HandleN2K_126720, this);
+    Unbind(EVT_N2K_65379, &raymarine_autopilot_pi::HandleN2K_65379, this);
+    Unbind(EVT_N2K_65288, &raymarine_autopilot_pi::HandleN2K_65288, this);
+    Unbind(EVT_N2K_65359, &raymarine_autopilot_pi::HandleN2K_65359, this);
+    listener_65360.reset();
+    listener_126208.reset();
+    listener_126720.reset();
+    listener_65379.reset();
+    listener_65288.reset();
+    listener_65359.reset();
 }
 
 void raymarine_autopilot_pi::DisableSMARTPILOTN2KEvents()
 {
   // SeatalkNG translater from Raymarine
-  wxDEFINE_EVENT(EVT_N2K_126720, ObservedEvt);
-  Unbind(EVT_N2K_126720, [&](ObservedEvt ev) { HandleN2K_126720(ev); });  
+  Unbind(EVT_N2K_126720, &raymarine_autopilot_pi::HandleN2K_126720, this);
+  listener_126720.reset();
 }
 
 int raymarine_autopilot_pi::GetAPIVersionMajor()
@@ -474,6 +499,20 @@ int raymarine_autopilot_pi::GetPlugInVersionPost()
 
 wxBitmap *raymarine_autopilot_pi::GetPlugInBitmap()
 {
+      // OpenCPN draws this in the plugin list: never hand it NULL.
+      if (_img_autopilot_pi == NULL || !_img_autopilot_pi->IsOk())
+      {
+          delete _img_autopilot_pi;
+          _img_autopilot_pi = NULL;
+          wxString svg = GetPluginDataDir("raymarine_autopilot_pi") +
+                         wxFileName::GetPathSeparator() + _T("data") +
+                         wxFileName::GetPathSeparator() + _T("RaymarineAuto_panel.svg");
+          wxBitmap bmp = GetBitmapFromSVGFile(svg, 32, 32);
+          if (bmp.IsOk())
+              _img_autopilot_pi = new wxBitmap(bmp);
+          else
+              _img_autopilot_pi = new wxBitmap(32, 32);
+      }
       return _img_autopilot_pi;
 }
 
@@ -507,9 +546,7 @@ void raymarine_autopilot_pi::OnToolbarToolCallback(int id)
 {
       if(NULL == m_pDialog)
       {
-            m_pDialog = new Dlg(m_parent_window, Skalefaktor, DialogStyle);
-            m_pDialog->plugin = this;
-			m_pDialog->Move(wxPoint(m_route_dialog_x, m_route_dialog_y));
+            MakeDialog();
       }
 	  else
 	  {		  
@@ -788,14 +825,14 @@ void raymarine_autopilot_pi::ShowPreferencesDialog(wxWindow* parent)
         AutoPilotType = dialog->m_AutopilotType->GetSelection();
         if (OldAutoPilotType != AutoPilotType)
         {
+            // EVO and Seatalk1-over-N2K both listen to PGN 126720:
+            // drop both, then add the new type's events.
+            DisableEVOEvents();
+            DisableSMARTPILOTN2KEvents();
             if (AutoPilotType == EVO)
-                EnableEVOEvents();            
-            else
-                DisableEVOEvents();
-            if (AutoPilotType == SMARTPILOTN2K)
-              EnableSMARTPILOTN2KEvents();
-            else
-              DisableSMARTPILOTN2KEvents();
+                EnableEVOEvents();
+            else if (AutoPilotType == SMARTPILOTN2K)
+                EnableSMARTPILOTN2KEvents();
         }
         ShowParameters = dialog->m_checkParameters->GetValue();        
 		NewAutoWindCommand = dialog->m_SendNewAutoWind->GetValue();
@@ -832,11 +869,8 @@ void raymarine_autopilot_pi::ShowPreferencesDialog(wxWindow* parent)
 			wxPoint p = m_pDialog->GetPosition();
 			SetCalculatorDialogX(p.x);
 			SetCalculatorDialogY(p.y);
-			m_pDialog->Close();
-            delete m_pDialog;
-			m_pDialog = new Dlg(m_parent_window,Skalefaktor, DialogStyle);
-			m_pDialog->plugin = this;
-			m_pDialog->Move(wxPoint(m_route_dialog_x, m_route_dialog_y));
+			RemoveDialog();
+			MakeDialog();
             if (Autopilot_Status == AUTO && allowautocog == true && AutoCOGStatus == false)
             {
                 m_pDialog->buttonAuto->SetLabel("AutoCOG");
@@ -908,6 +942,8 @@ void raymarine_autopilot_pi::SetAutopilotparametersChangeable()
 }
 
 void raymarine_autopilot_pi::CacheSetToolbarToolBitmaps() {
+  if (m_pDialog == NULL || m_leftclick_tool_id == -1)
+    return;
   if (Autopilot_Status == Autopilot_Status_toolbar && Autopilot_Status_toolbar_COG == AutoCOGStatus) {
     return;  // no change needed
   }
@@ -2493,8 +2529,11 @@ void raymarine_autopilot_pi::ResetAUTOCOGValues()
     {
         Autopilot_Status_Before = UNKNOWN;
         AutoCOGStatus = false;
-        m_pDialog->buttonAuto->SetLabel("Auto");
-        m_pDialog->buttonAuto->SetBackgroundColour(wxColour(255, 0, 0));
+        if (m_pDialog != NULL)
+        {
+            m_pDialog->buttonAuto->SetLabel("Auto");
+            m_pDialog->buttonAuto->SetBackgroundColour(wxColour(255, 0, 0));
+        }
         if (NULL != p_GPSTimer)
         {
             p_GPSTimer->Stop();
@@ -3264,8 +3303,10 @@ void raymarine_autopilot_pi::SendBoatVariationToN2k()
 }
 
 
-void raymarine_autopilot_pi::HandleN2K_129026(ObservedEvt ev) // COG SOG for AutoCOG
+void raymarine_autopilot_pi::HandleN2K_129026(ObservedEvt& ev) // COG SOG for AutoCOG
 {
+    if (m_pDialog == NULL)  // no dialog yet: nothing to show
+        return;
     NMEA2000Id id_129026(129026);    
     std::vector<uint8_t> msg = GetN2000Payload(id_129026, ev);
     tN2kMsg N2kMsg = MakeN2kMsg(msg);
@@ -3284,8 +3325,10 @@ void raymarine_autopilot_pi::HandleN2kMsg_129026(tN2kMsg N2kMsg)
     }
 }
 
-void raymarine_autopilot_pi::HandleN2K_126992(ObservedEvt ev) // System Time
+void raymarine_autopilot_pi::HandleN2K_126992(ObservedEvt& ev) // System Time
 {
+    if (m_pDialog == NULL)  // no dialog yet: nothing to show
+        return;
     NMEA2000Id id_126992(126992);
     std::vector<uint8_t> msg = GetN2000Payload(id_126992, ev);
     tN2kMsg N2kMsg = MakeN2kMsg(msg);
@@ -3304,8 +3347,10 @@ void raymarine_autopilot_pi::HandleN2kMsg_126992(tN2kMsg N2kMsg)
     }
 }
 
-void raymarine_autopilot_pi::HandleN2K_129029(ObservedEvt ev) // Position Data ... only need Dayssince1970
+void raymarine_autopilot_pi::HandleN2K_129029(ObservedEvt& ev) // Position Data ... only need Dayssince1970
 {
+    if (m_pDialog == NULL)  // no dialog yet: nothing to show
+        return;
     NMEA2000Id id_126992(126992);    
     std::vector<uint8_t> msg = GetN2000Payload(id_126992, ev);
     tN2kMsg N2kMsg = MakeN2kMsg(msg);
@@ -3336,8 +3381,10 @@ void raymarine_autopilot_pi::HandleN2kMsg_129029(tN2kMsg N2kMsg)
     }
 }
 
-void raymarine_autopilot_pi::HandleN2K_65360(ObservedEvt ev) // Pilot heading
+void raymarine_autopilot_pi::HandleN2K_65360(ObservedEvt& ev) // Pilot heading
 {
+    if (m_pDialog == NULL)  // no dialog yet: nothing to show
+        return;
     if (AutoPilotType == SMARTPILOT) return;
 
     NMEA2000Id id_65360(65360);
@@ -3361,8 +3408,10 @@ void raymarine_autopilot_pi::HandleN2kMsg_65360(tN2kMsg N2kMsg)
     }
 }
 
-void raymarine_autopilot_pi::HandleN2K_126208(ObservedEvt ev) // Received Set pilot heading or set auto/standby received keystroke, keystroke could also be 126720 with Command "86"
+void raymarine_autopilot_pi::HandleN2K_126208(ObservedEvt& ev) // Received Set pilot heading or set auto/standby received keystroke, keystroke could also be 126720 with Command "86"
 {
+    if (m_pDialog == NULL)  // no dialog yet: nothing to show
+        return;
     if (AutoPilotType == SMARTPILOT) return;
 
     NMEA2000Id id_126208(126208);    
@@ -3434,8 +3483,10 @@ void raymarine_autopilot_pi::HandleN2kMsg_126208(tN2kMsg N2kMsg)
     }
 }
 
-void raymarine_autopilot_pi::HandleN2K_126720(ObservedEvt ev) // From EV1 indicating auto or standby state only when not 65379 this PGN has same Syntax as from SmartPilot Seatalk1
+void raymarine_autopilot_pi::HandleN2K_126720(ObservedEvt& ev) // From EV1 indicating auto or standby state only when not 65379 this PGN has same Syntax as from SmartPilot Seatalk1
 {
+    if (m_pDialog == NULL)  // no dialog yet: nothing to show
+        return;
     if (AutoPilotType == SMARTPILOT) return;
 
     NMEA2000Id id_126720(126720);
@@ -3555,8 +3606,10 @@ void raymarine_autopilot_pi::HandleN2kMsg_126720(tN2kMsg N2kMsg)
     }
 }
 
-void raymarine_autopilot_pi::HandleN2K_65379(ObservedEvt ev)  // Autopilot State
+void raymarine_autopilot_pi::HandleN2K_65379(ObservedEvt& ev)  // Autopilot State
 {
+    if (m_pDialog == NULL)  // no dialog yet: nothing to show
+        return;
     if (AutoPilotType == SMARTPILOT) return;
 
     NMEA2000Id id_65379(65379);
@@ -3601,8 +3654,10 @@ void raymarine_autopilot_pi::HandleN2kMsg_65379(tN2kMsg N2kMsg)
     }
 }
 
-void raymarine_autopilot_pi::HandleN2K_65288(ObservedEvt ev) // Pilot Alarm
+void raymarine_autopilot_pi::HandleN2K_65288(ObservedEvt& ev) // Pilot Alarm
 {
+    if (m_pDialog == NULL)  // no dialog yet: nothing to show
+        return;
     if (AutoPilotType == SMARTPILOT) return;
 
     NMEA2000Id id_65288(65288);
@@ -3637,8 +3692,10 @@ void raymarine_autopilot_pi::HandleN2kMsg_65288(tN2kMsg N2kMsg)
     }
 }
 
-void raymarine_autopilot_pi::HandleN2K_65359(ObservedEvt ev) // Vessel heading, SeatalkNG 
+void raymarine_autopilot_pi::HandleN2K_65359(ObservedEvt& ev) // Vessel heading, SeatalkNG 
 {
+    if (m_pDialog == NULL)  // no dialog yet: nothing to show
+        return;
     if (AutoPilotType == SMARTPILOT) return;
 
     NMEA2000Id id_65359(65359);
@@ -3672,8 +3729,10 @@ void raymarine_autopilot_pi::HandleN2kMsg_65359(tN2kMsg N2kMsg)
     }
 }
 
-void raymarine_autopilot_pi::HandleN2K_127250(ObservedEvt ev) // Vessel heading, standard NMEA2000
+void raymarine_autopilot_pi::HandleN2K_127250(ObservedEvt& ev) // Vessel heading, standard NMEA2000
 {
+    if (m_pDialog == NULL)  // no dialog yet: nothing to show
+        return;
     if (AutoPilotType == SMARTPILOT) return;
 
     NMEA2000Id id_127250(127250);    

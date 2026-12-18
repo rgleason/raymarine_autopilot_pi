@@ -190,13 +190,12 @@ m_dialog::m_dialog(wxWindow* parent, double Skalefaktor, wxWindowID id, const wx
 #ifdef __OCPN__ANDROID__
 	buttonClose->Connect(wxEVT_COMMAND_BUTTON_CLICKED, wxCommandEventHandler(m_dialog::OnCloseButton), NULL, this);
 	// Only the title moves the dialog. A drag that starts on a button must
-	// not end up as a course change.
-	TitleText->GetHandle()->setAttribute(Qt::WA_AcceptTouchEvents);
-	TitleText->GetHandle()->grabGesture(Qt::PanGesture);
-	TitleText->Connect(wxEVT_QT_PANGESTURE, (wxObjectEventFunction)(wxEventFunction)&m_dialog::OnTitlePan, NULL, this);
+	// not end up as a course change. Qt turns the touch into mouse events,
+	// so no gesture code (and no private wxQt header) is needed.
 	TitleText->Connect(wxEVT_LEFT_DOWN, wxMouseEventHandler(m_dialog::OnTitleMouse), NULL, this);
 	TitleText->Connect(wxEVT_LEFT_UP, wxMouseEventHandler(m_dialog::OnTitleMouse), NULL, this);
 	TitleText->Connect(wxEVT_MOTION, wxMouseEventHandler(m_dialog::OnTitleMouse), NULL, this);
+	TitleText->Connect(wxEVT_MOUSE_CAPTURE_LOST, wxMouseCaptureLostEventHandler(m_dialog::OnTitleCaptureLost), NULL, this);
 #endif
 }
 
@@ -231,30 +230,32 @@ void m_dialog::DragTo(wxPoint mouse)
 		MoveOnScreen(m_dragPos + mouse - m_dragMouse);
 }
 
-void m_dialog::OnTitlePan(wxQT_PanGestureEvent& event)
+void m_dialog::EndDrag()
 {
-	switch (event.GetState()) {
-	case GestureStarted:
-		StartDrag(event.GetCursorPos());
-		break;
-	case GestureUpdated:
-		DragTo(event.GetCursorPos());
-		break;
-	default:
-		m_dragging = false;
-		break;
-	}
+	m_dragging = false;
+	if (TitleText->HasCapture())
+		TitleText->ReleaseMouse();
 }
 
-// In case the touch arrives as a mouse event instead of a gesture
+// Screen positions are taken from the event: the title moves with the
+// dialog, so its client position alone would drift while dragging.
 void m_dialog::OnTitleMouse(wxMouseEvent& event)
 {
-	if (event.LeftDown())
-		StartDrag(::wxGetMousePosition());
+	const wxPoint mouse = TitleText->ClientToScreen(event.GetPosition());
+	if (event.LeftDown()) {
+		StartDrag(mouse);
+		if (!TitleText->HasCapture())
+			TitleText->CaptureMouse();
+	}
 	else if (event.LeftUp())
-		m_dragging = false;
-	else if (event.LeftIsDown())
-		DragTo(::wxGetMousePosition());
+		EndDrag();
+	else if (event.Dragging())
+		DragTo(mouse);
+}
+
+void m_dialog::OnTitleCaptureLost(wxMouseCaptureLostEvent& event)
+{
+	m_dragging = false;
 }
 #endif
 

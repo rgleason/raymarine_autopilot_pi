@@ -254,6 +254,7 @@ void ParameterDialog::OnChoiceAutoPilot(wxCommandEvent& event)
 
 Dlg::Dlg( wxWindow* parent, double Skalefaktor, long style, wxWindowID id, const wxString& title, const wxPoint& pos, const wxSize& size) : m_dialog( parent, Skalefaktor, id, title, pos, size, style )
 {	
+    plugin = NULL;  // set by the plugin right after construction
     this->Fit();
 	SetToggel = 0;    
     m_parent = parent;
@@ -309,17 +310,21 @@ void Dlg::SetBgTextCompassColor(wxColour Color)
 
 void Dlg::OnClose(wxCloseEvent& event)
 {	
-	plugin->OnautopilotDialogClose();
+	if (plugin)
+		plugin->OnautopilotDialogClose();
 }
 
 void Dlg::OnCloseApp(wxCloseEvent& event)
 {
-	plugin->OnautopilotDialogClose();
+	if (plugin)
+		plugin->OnautopilotDialogClose();
 }
 
 #ifdef __OCPN__ANDROID__
 void Dlg::OnCloseButton(wxCommandEvent& event)
 {
+	if (!plugin)
+		return;
 	plugin->m_bShowautopilot = false;
 	plugin->OnautopilotDialogClose();
 }
@@ -582,7 +587,9 @@ void Dlg::OnContextMenuSelect(wxCommandEvent& event)
         if (plugin->m_bShowautopilot)
             plugin->m_pDialog->Show();
         plugin->SetAutopilotparametersChangeable();
-        delete this;
+        // This handler is still running on this dialog: let wx delete it later.
+        Hide();
+        Destroy();
         return;
     }
     case 2: {
