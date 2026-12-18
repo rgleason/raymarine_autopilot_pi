@@ -91,28 +91,6 @@ raymarine_autopilot_pi::raymarine_autopilot_pi(void *ppimgr) :opencpn_plugin_118
 	  Autopilot_Status_toolbar = UNKNOWNSWITCH;
 	  Autopilot_Status_toolbar_COG = false;
 
-#ifdef PLUGIN_USE_SVG
-      wxFileName fn;
-      auto path = GetPluginDataDir("raymarine_autopilot_pi");
-      fn.SetPath(path);
-      fn.AppendDir("data");
-      fn.SetFullName("RaymarineAuto_panel.png");
-
-      path = fn.GetFullPath();
-
-      wxInitAllImageHandlers();
-
-      wxLogDebug(wxString("Using icon path: ") + path);
-      if (!wxImage::CanRead(path)) {
-         wxLogDebug("Initiating image handlers.");
-         wxInitAllImageHandlers();
-      }
-      wxImage panelIcon(path);
-      if (panelIcon.IsOk())
-        _img_autopilot_pi = new wxBitmap(panelIcon);
-      else
-         wxLogWarning("Raymarine Autopilot Panel icon has NOT been loaded");
-#endif
       wxLogMessage(("    Creating Raymarine Autopilot Plugin"));
 }
 
@@ -499,15 +477,24 @@ int raymarine_autopilot_pi::GetPlugInVersionPost()
 
 wxBitmap *raymarine_autopilot_pi::GetPlugInBitmap()
 {
-      // OpenCPN draws this in the plugin list: never hand it NULL.
+      // OpenCPN shows this in the plugin list, rescaled to about four
+      // character widths: around 40 px on a desktop, over 100 px on a phone.
+      // Draw the SVG big enough to only ever be scaled down, fall back to
+      // the 64 px PNG, and never hand OpenCPN NULL.
       if (_img_autopilot_pi == NULL || !_img_autopilot_pi->IsOk())
       {
           delete _img_autopilot_pi;
           _img_autopilot_pi = NULL;
-          wxString svg = GetPluginDataDir("raymarine_autopilot_pi") +
+          wxString dir = GetPluginDataDir("raymarine_autopilot_pi") +
                          wxFileName::GetPathSeparator() + _T("data") +
-                         wxFileName::GetPathSeparator() + _T("RaymarineAuto_panel.svg");
-          wxBitmap bmp = GetBitmapFromSVGFile(svg, 32, 32);
+                         wxFileName::GetPathSeparator();
+          wxBitmap bmp = GetBitmapFromSVGFile(dir + _T("RaymarineAuto_panel.svg"), 128, 128);
+          if (!bmp.IsOk())
+          {
+              wxImage png(dir + _T("RaymarineAuto_panel.png"), wxBITMAP_TYPE_PNG);
+              if (png.IsOk())
+                  bmp = wxBitmap(png);
+          }
           if (bmp.IsOk())
               _img_autopilot_pi = new wxBitmap(bmp);
           else
@@ -686,10 +673,12 @@ void raymarine_autopilot_pi::ShowPreferencesDialog(wxWindow* parent)
     int x, y;
 	ParameterDialog *dialog = new ParameterDialog(this, parent, wxID_ANY, _("Autopilot Preferences"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE);
 
+#ifndef __OCPN__ANDROID__
 	dialog->Fit();
     dialog->GetPosition(&x, &y);
     if (y >= 200)
         dialog->Move(wxPoint(x, y-200));
+#endif  // On Android the dialog sized itself to the screen
 	DimeWindow(dialog);
     dialog->m_AutopilotType->SetSelection(AutoPilotType);
     if (AutoPilotType == EVO || AutoPilotType == EVOSEASMART)

@@ -32,6 +32,13 @@
 
 ///////////////////////////////////////////////////////////////////////////
 
+// The dialogs are laid out in design pixels (96 dpi). ApUiScale() is what
+// must be added to that on this platform, beyond what the platform scales
+// itself: 1 on Windows, where wx's FromDIP() does the work. See
+// autopilotgui.cpp. ApUiScaleRefresh() picks up a changed OpenCPN GUI scale.
+double ApUiScale();
+void ApUiScaleRefresh();
+wxSize ApScaleSize(const wxSize& size);
 
 ///////////////////////////////////////////////////////////////////////////////
 /// Class m_dialog
@@ -77,8 +84,10 @@ class m_dialog : public wxDialog
         wxButton* buttonAuto;
 
 #ifndef __WXMSW__
-		wxSize FromDIP(wxSize dummy) { return dummy; };
+		wxSize FromDIP(const wxSize& size) const { return ApScaleSize(size); }
 #endif
+		// Font for the control dialog, in design points
+		wxFont ApFont(double points, wxFontStyle style, wxFontWeight weight);
 #ifdef __OCPN__ANDROID__
 		// Android draws no title bar, so the dialog has its own:
 		// drag the title to move it, tap X to close it.
@@ -175,8 +184,8 @@ class m_Parameterdialog : public wxDialog
 		wxStaticText* m_maxchangehdgtext;			 
 
 #ifndef __WXMSW__
-		wxSize FromDIP(wxSize dummy) { return dummy; };
-#endif  
+		wxSize FromDIP(const wxSize& size) const { return ApScaleSize(size); }
+#endif
 		m_Parameterdialog( wxWindow* parent, wxWindowID id = wxID_ANY, const wxString& title = _("Autopilot"), const wxPoint& pos = wxDefaultPosition, const wxSize& size = wxSize( 776,766 ), long style = wxDEFAULT_DIALOG_STYLE );
 
 		~m_Parameterdialog();
