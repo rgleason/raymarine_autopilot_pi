@@ -9,6 +9,14 @@
 #include <wx/filename.h>
 #include <wx/dcscreen.h>
 #include <wx/scrolwin.h>
+#include <cmath>
+#include <cstdlib>
+
+#ifdef __OCPN__ANDROID__
+// wxQt: a window's GetHandle() is its QWidget.
+#include <QtWidgets/QWidget>
+#include <QtCore/QString>
+#endif
 
 static double s_ui_scale = 0;
 
@@ -57,9 +65,18 @@ wxSize ApScaleSize(const wxSize& size)
 wxFont m_dialog::ApFont(double points, wxFontStyle style, wxFontWeight weight)
 {
 #ifdef __OCPN__ANDROID__
-	// Size the text in pixels from the same scale as its buttons.
-	const int px = wxMax(1, wxRound(points * 96.0 / 72.0 * ApUiScale()));
-	return wxFont(wxSize(0, px), wxFONTFAMILY_SWISS, style, weight, false, wxT("Arial"));
+	// Start from OpenCPN's own dialog font, which it sizes for the device and
+	// the user's font settings, so the text matches OpenCPN's dialogs. Most
+	// text is designed at 8 pt: that gets the dialog font as is. The other
+	// design sizes (6 to 13 pt) keep their order, but closer together, so the
+	// big status line still fits its box and the small lists stay readable.
+	const double skale = m_skale > 0.1 ? m_skale : 1.0;
+	const double ratio = std::sqrt(points / (8.0 * skale));
+	wxFont* base = GetOCPNScaledFont_PlugIn(_T("Dialog"), 0);
+	const bool ok = base && base->IsOk();
+	const double size = (ok ? base->GetPointSize() : 10) * ratio * skale;
+	return wxFont(wxMax(1, wxRound(size)), wxFONTFAMILY_SWISS, style, weight,
+	              false, ok ? base->GetFaceName() : wxString());
 #else
 	// Points: the platform scales them together with FromDIP().
 	return wxFont((int)points, wxFONTFAMILY_SWISS, style, weight, false, wxT("Arial"));
@@ -71,6 +88,7 @@ wxFont m_dialog::ApFont(double points, wxFontStyle style, wxFontWeight weight)
 m_dialog::m_dialog(wxWindow* parent, double Skalefaktor, wxWindowID id, const wxString& title, const wxPoint& pos, const wxSize& size, long style, const wxString& name) : wxDialog(parent, id, title, pos, size, style, name)
 {
 	ApUiScaleRefresh();  // follow a changed OpenCPN GUI scale
+	m_skale = Skalefaktor;
 #ifdef __OCPN__ANDROID__
 	this->SetSizeHints(wxDefaultSize, wxDefaultSize);
 	m_dragging = false;
@@ -225,6 +243,20 @@ m_dialog::m_dialog(wxWindow* parent, double Skalefaktor, wxWindowID id, const wx
 
 	bSizer10->Add(gSizer7, 0, wxALIGN_CENTER | wxALL, 0);
 
+#ifdef __OCPN__ANDROID__
+	// The text comes from OpenCPN's font settings, the boxes from its toolbar
+	// scale: grow a box that is lower than its text.
+	wxWindow* texts[] = { TextStatus, TextCompass, ParameterChoise, ParameterValue,
+		buttonSet, buttonDecOne, buttonDecTen, buttonIncTen, buttonIncOne,
+		buttonAuto, buttonStandby, buttonAutoWind, buttonTrack };
+	for (wxWindow* w : texts) {
+		const int need = w->GetCharHeight() * 3 / 2;
+		const wxSize min = w->GetMinSize();
+		if (min.y < need)
+			w->SetMinSize(wxSize(min.x, need));
+	}
+#endif
+
 	this->SetSizer(bSizer10);
 	this->Layout();
 
@@ -255,6 +287,10 @@ m_dialog::m_dialog(wxWindow* parent, double Skalefaktor, wxWindowID id, const wx
 	TitleText->Connect(wxEVT_LEFT_UP, wxMouseEventHandler(m_dialog::OnTitleMouse), NULL, this);
 	TitleText->Connect(wxEVT_MOTION, wxMouseEventHandler(m_dialog::OnTitleMouse), NULL, this);
 	TitleText->Connect(wxEVT_MOUSE_CAPTURE_LOST, wxMouseCaptureLostEventHandler(m_dialog::OnTitleCaptureLost), NULL, this);
+	// The plugin recolours the buttons and displays as the pilot's state
+	// changes, all through wx: pick that up whenever the dialog goes idle.
+	this->Connect(wxEVT_IDLE, wxIdleEventHandler(m_dialog::OnIdleColours));
+	SyncColours();
 #endif
 }
 
@@ -315,6 +351,87 @@ void m_dialog::OnTitleMouse(wxMouseEvent& event)
 void m_dialog::OnTitleCaptureLost(wxMouseCaptureLostEvent& event)
 {
 	m_dragging = false;
+}
+
+static wxString ApCssColour(const wxColour& c)
+{
+	return wxString::Format(wxT("#%02x%02x%02x"), c.Red(), c.Green(), c.Blue());
+}
+
+static int ApLuma(const wxColour& c)
+{
+	return (299 * c.Red() + 587 * c.Green() + 114 * c.Blue()) / 1000;
+}
+
+// wx hands the dialog's own foreground (the system window colour, white on
+// most themes) down to controls that set none. Keep text readable.
+static wxColour ApReadable(const wxColour& fg, const wxColour& bg)
+{
+	if (std::abs(ApLuma(fg) - ApLuma(bg)) >= 100)
+		return fg;
+	return ApLuma(bg) > 128 ? *wxBLACK : *wxWHITE;
+}
+
+// Qt's Android style draws native-looking controls from its own images and
+// ignores the palette that wx's SetBackgroundColour() and
+// SetForegroundColour() set. A Qt style sheet replaces that drawing, so give
+// each control one with its wx colours, and renew it when they change.
+void m_dialog::SyncColours()
+{
+	struct Item { wxWindow* w; const wxChar* sel; bool button; };
+	const Item items[] = {
+		{ this, wxT("QDialog"), false }, { TitleText, wxT("QLabel"), false },
+		{ TextStatus, NULL, false }, { TextCompass, NULL, false },
+		{ ParameterChoise, NULL, false }, { ParameterValue, NULL, false },
+		{ buttonSet, wxT("QPushButton"), true },
+		{ buttonDecOne, wxT("QPushButton"), true }, { buttonDecTen, wxT("QPushButton"), true },
+		{ buttonIncTen, wxT("QPushButton"), true }, { buttonIncOne, wxT("QPushButton"), true },
+		{ buttonAuto, wxT("QPushButton"), true }, { buttonStandby, wxT("QPushButton"), true },
+		{ buttonAutoWind, wxT("QPushButton"), true }, { buttonTrack, wxT("QPushButton"), true },
+		{ buttonClose, wxT("QPushButton"), true },
+	};
+	wxASSERT(WXSIZEOF(items) <= WXSIZEOF(m_css));
+	for (size_t i = 0; i < WXSIZEOF(items); i++) {
+		wxWindow* w = items[i].w;
+		if (!w)
+			continue;
+		const wxColour bg = w->GetBackgroundColour();
+		const wxColour fg0 = w->GetForegroundColour();
+		if (!bg.IsOk() || !fg0.IsOk())
+			continue;
+		const wxColour fg = ApReadable(fg0, bg);
+		const wxString body = wxT("background-color: ") + ApCssColour(bg) +
+		                      wxT("; color: ") + ApCssColour(fg) + wxT(";");
+		wxString css;
+		if (w == TitleText) {
+			// The title sits on the dialog's background, not its own.
+			css = wxT("QLabel { background: transparent; color: ") +
+			      ApCssColour(ApReadable(fg0, GetBackgroundColour())) + wxT("; }");
+		}
+		else if (items[i].button) {
+			// A border is what makes Qt draw the button from the sheet.
+			css = wxString(items[i].sel) + wxT(" { ") + body +
+			      wxT(" border: 1px solid #808080; border-radius: 4px; padding: 0px; } ") +
+			      items[i].sel + wxT(":pressed { background-color: ") +
+			      ApCssColour(bg.ChangeLightness(75)) + wxT("; }");
+		}
+		else if (items[i].sel)
+			css = wxString(items[i].sel) + wxT(" { ") + body + wxT(" }");
+		else
+			css = body + wxT(" border: 1px solid #808080;");
+		if (css == m_css[i])
+			continue;
+		m_css[i] = css;
+		QWidget* q = static_cast<QWidget*>(w->GetHandle());
+		if (q)
+			q->setStyleSheet(QString::fromUtf8(css.utf8_str()));
+	}
+}
+
+void m_dialog::OnIdleColours(wxIdleEvent& event)
+{
+	SyncColours();
+	event.Skip();
 }
 #endif
 

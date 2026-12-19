@@ -808,20 +808,27 @@ void raymarine_autopilot_pi::ShowPreferencesDialog(wxWindow* parent)
         dialog->m_maxchangehdg->Enable(false);
         dialog->m_maxchangehdgtext->Enable(false);
     }
+	bool typeChanged = false;  // OpenCPN must be restarted
+	bool noN2k = false;        // EVO chosen without an N2K connection
 	if (dialog->ShowModal() == wxID_OK)
 	{
         int OldAutoPilotType = AutoPilotType;
         AutoPilotType = dialog->m_AutopilotType->GetSelection();
         if (OldAutoPilotType != AutoPilotType)
         {
+            typeChanged = true;
             // EVO and Seatalk1-over-N2K both listen to PGN 126720:
             // drop both, then add the new type's events.
             DisableEVOEvents();
             DisableSMARTPILOTN2KEvents();
             if (AutoPilotType == EVO)
-                EnableEVOEvents();
+                noN2k = !EnableEVOEvents(false);  // told below, not here
             else if (AutoPilotType == SMARTPILOTN2K)
                 EnableSMARTPILOTN2KEvents();
+#ifdef __OCPN__ANDROID__
+            // Close the control dialog until OpenCPN has been restarted.
+            m_bShowautopilot = false;
+#endif
         }
         ShowParameters = dialog->m_checkParameters->GetValue();        
 		NewAutoWindCommand = dialog->m_SendNewAutoWind->GetValue();
@@ -874,6 +881,20 @@ void raymarine_autopilot_pi::ShowPreferencesDialog(wxWindow* parent)
 		SaveConfig();
 	}
 	delete dialog;
+	// Tell the user once the Preferences dialog is gone, whether or not the
+	// control dialog is open. Shown from the event loop, so on Android it
+	// does not end up behind the closing dialog.
+	if (typeChanged)
+		CallAfter(&raymarine_autopilot_pi::ShowRestartMessage, noN2k);
+}
+
+void raymarine_autopilot_pi::ShowRestartMessage(bool noN2k)
+{
+    wxString msg;
+    if (noN2k)
+        msg = _("For use EVO Pilot, define NMEA2000/SeatalkNG connection and restart OpenCPN") + wxT("\n\n");
+    msg += _("The autopilot type has been changed.\nClose OpenCPN and start it again before using the autopilot.");
+    OCPNMessageBox_PlugIn(GetOCPNCanvasWindow(), msg, _("Raymarine Autopilot"), wxOK | wxICON_WARNING);
 }
 
 void raymarine_autopilot_pi::SetAutopilotparametersChangeable()

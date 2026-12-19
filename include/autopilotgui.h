@@ -88,7 +88,12 @@ class m_dialog : public wxDialog
 #endif
 		// Font for the control dialog, in design points
 		wxFont ApFont(double points, wxFontStyle style, wxFontWeight weight);
+		double m_skale;  // the user's zoom (Skalefaktor)
 #ifdef __OCPN__ANDROID__
+		// Qt's Android style ignores wx colours: mirror them into style sheets.
+		void SyncColours();
+		void OnIdleColours(wxIdleEvent& event);
+		wxString m_css[16];
 		// Android draws no title bar, so the dialog has its own:
 		// drag the title to move it, tap X to close it.
 		wxStaticText* TitleText;

@@ -112,6 +112,7 @@ public:
 //    The required override PlugIn Methods
       int GetToolbarToolCount(void);
 	  void ShowPreferencesDialog(wxWindow* parent);
+	  void ShowRestartMessage(bool noN2k);
       void OnToolbarToolCallback(int id);
 
 //    Optional plugin overrides
