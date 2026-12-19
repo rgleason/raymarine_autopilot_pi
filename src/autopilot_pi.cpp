@@ -32,6 +32,10 @@
 #include "autopilot_pi.h"
 #include "autopilotgui_impl.h"
 #include "autopilotgui.h"
+#include <wx/version.h>
+#if wxCHECK_VERSION(3, 1, 6)
+#include <wx/bmpbndl.h>
+#endif
 
 // NMEA2000 event types. Defined once here, so Unbind() finds what Bind() added.
 wxDEFINE_EVENT(EVT_N2K_129026, ObservedEvt);  // COG SOG rapid
@@ -497,7 +501,18 @@ wxBitmap *raymarine_autopilot_pi::GetPlugInBitmap()
           wxString dir = GetPluginDataDir("raymarine_autopilot_pi") +
                          wxFileName::GetPathSeparator() + _T("data") +
                          wxFileName::GetPathSeparator();
-          wxBitmap bmp = GetBitmapFromSVGFile(dir + _T("RaymarineAuto_panel.svg"), 128, 128);
+          wxString svg = dir + _T("RaymarineAuto_panel.svg");
+          wxBitmap bmp;
+#if wxCHECK_VERSION(3, 1, 6) && !defined(__OCPN__ANDROID__)
+          // Render it here: GetBitmapFromSVGFile() keeps rendered icons in
+          // OpenCPN's iconCacheSVG folder by file name and size, so an
+          // updated SVG would still show the old picture.
+          wxBitmapBundle bundle = wxBitmapBundle::FromSVGFile(svg, wxSize(128, 128));
+          if (bundle.IsOk())
+              bmp = bundle.GetBitmap(wxSize(128, 128));
+#endif
+          if (!bmp.IsOk())
+              bmp = GetBitmapFromSVGFile(svg, 128, 128);
           if (!bmp.IsOk())
           {
               wxImage png(dir + _T("RaymarineAuto_panel.png"), wxBITMAP_TYPE_PNG);

@@ -81,6 +81,10 @@ public:
 		void OnCloseButton(wxCommandEvent& event);
 #endif
         void OnContextMenu(wxContextMenuEvent& evt);
+        void ShowContextMenu(const wxPoint& pos);
+#ifdef __OCPN__ANDROID__
+        void OnLongPress(const wxPoint& screenPos);
+#endif
         void OnContextMenuSelect(wxCommandEvent& evt);
 		raymarine_autopilot_pi *plugin; 
 private:

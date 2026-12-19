@@ -9,6 +9,10 @@
 #include <wx/filename.h>
 #include <wx/dcscreen.h>
 #include <wx/scrolwin.h>
+#include <wx/version.h>
+#if wxCHECK_VERSION(3, 1, 6)
+#include <wx/bmpbndl.h>
+#endif
 #include <cmath>
 #include <cstdlib>
 
@@ -38,8 +42,8 @@ double ApUiScale()
 	double scale = GetOCPNGUIToolScaleFactor_PlugIn();
 	// Keep the dialog (about 160 x 260 design px with its title row) on a
 	// screen in either orientation.
-	const wxSize screen = ::wxGetDisplaySize();
-	const double fit = 0.9 * wxMin(screen.x, screen.y) / 260.0;
+	const wxRect area = ApUsableArea();
+	const double fit = 0.9 * wxMin(area.width, area.height) / 260.0;
 	s_ui_scale = wxMax(1.0, wxMin(scale, fit));
 #else
 	// macOS and GTK3 already work in logical pixels. A desktop that enlarges
@@ -61,6 +65,21 @@ wxSize ApScaleSize(const wxSize& size)
 	return wxSize(size.x > 0 ? wxRound(size.x * s) : size.x,
 	              size.y > 0 ? wxRound(size.y * s) : size.y);
 }
+
+#ifdef __OCPN__ANDROID__
+wxRect ApUsableArea()
+{
+	// OpenCPN's frame: Android sizes it to the screen minus the system bars.
+	wxWindow* canvas = GetOCPNCanvasWindow();
+	wxWindow* frame = canvas ? wxGetTopLevelParent(canvas) : NULL;
+	if (frame) {
+		const wxSize size = frame->GetClientSize();
+		if (size.x > 0 && size.y > 0)
+			return wxRect(frame->ClientToScreen(wxPoint(0, 0)), size);
+	}
+	return wxRect(wxPoint(0, 0), ::wxGetDisplaySize());
+}
+#endif
 
 wxFont m_dialog::ApFont(double points, wxFontStyle style, wxFontWeight weight)
 {
@@ -291,16 +310,25 @@ m_dialog::m_dialog(wxWindow* parent, double Skalefaktor, wxWindowID id, const wx
 	// changes, all through wx: pick that up whenever the dialog goes idle.
 	this->Connect(wxEVT_IDLE, wxIdleEventHandler(m_dialog::OnIdleColours));
 	SyncColours();
+	// Long press on the display opens the menu.
+	m_longPress.SetOwner(this, wxID_ANY);
+	this->Bind(wxEVT_TIMER, &m_dialog::OnLongPressTimer, this, m_longPress.GetId());
+	wxWindow* displays[] = { TextStatus, TextCompass };
+	for (wxWindow* d : displays) {
+		d->Connect(wxEVT_LEFT_DOWN, wxMouseEventHandler(m_dialog::OnDisplayMouse), NULL, this);
+		d->Connect(wxEVT_LEFT_UP, wxMouseEventHandler(m_dialog::OnDisplayMouse), NULL, this);
+		d->Connect(wxEVT_MOTION, wxMouseEventHandler(m_dialog::OnDisplayMouse), NULL, this);
+	}
 #endif
 }
 
 #ifdef __OCPN__ANDROID__
 void m_dialog::MoveOnScreen(wxPoint pos)
 {
-	const wxSize screen = ::wxGetDisplaySize();
+	const wxRect area = ApUsableArea();
 	const wxSize size = GetSize();
-	pos.x = wxMax(0, wxMin(pos.x, screen.x - size.x));
-	pos.y = wxMax(0, wxMin(pos.y, screen.y - size.y));
+	pos.x = wxMax(area.x, wxMin(pos.x, area.GetRight() + 1 - size.x));
+	pos.y = wxMax(area.y, wxMin(pos.y, area.GetBottom() + 1 - size.y));
 	Move(pos);
 }
 
@@ -339,13 +367,52 @@ void m_dialog::OnTitleMouse(wxMouseEvent& event)
 	const wxPoint mouse = TitleText->ClientToScreen(event.GetPosition());
 	if (event.LeftDown()) {
 		StartDrag(mouse);
+		StartLongPress(mouse);
 		if (!TitleText->HasCapture())
 			TitleText->CaptureMouse();
 	}
-	else if (event.LeftUp())
+	else if (event.LeftUp()) {
+		m_longPress.Stop();
 		EndDrag();
-	else if (event.Dragging())
+	}
+	else if (event.Dragging()) {
+		TrackLongPress(mouse);
 		DragTo(mouse);
+	}
+}
+
+// The display's own tap handling (OnKlickInDisplay) still runs.
+void m_dialog::OnDisplayMouse(wxMouseEvent& event)
+{
+	wxWindow* w = static_cast<wxWindow*>(event.GetEventObject());
+	const wxPoint mouse = w->ClientToScreen(event.GetPosition());
+	if (event.LeftDown())
+		StartLongPress(mouse);
+	else if (event.LeftUp())
+		m_longPress.Stop();
+	else if (event.Dragging())
+		TrackLongPress(mouse);
+	event.Skip();
+}
+
+void m_dialog::StartLongPress(const wxPoint& screenPos)
+{
+	m_pressPos = screenPos;
+	m_longPress.StartOnce(600);
+}
+
+// A finger that moves is dragging or scrolling, not holding.
+void m_dialog::TrackLongPress(const wxPoint& screenPos)
+{
+	const int slop = FromDIP(wxSize(10, 10)).x;
+	if (std::abs(screenPos.x - m_pressPos.x) > slop || std::abs(screenPos.y - m_pressPos.y) > slop)
+		m_longPress.Stop();
+}
+
+void m_dialog::OnLongPressTimer(wxTimerEvent& event)
+{
+	EndDrag();  // the menu takes over from a title press
+	OnLongPress(m_pressPos);
 }
 
 void m_dialog::OnTitleCaptureLost(wxMouseCaptureLostEvent& event)
@@ -471,16 +538,21 @@ m_Parameterdialog::m_Parameterdialog( wxWindow* parent, wxWindowID id, const wxS
 	wxBoxSizer* bSizer2;
 	bSizer2 = new wxBoxSizer( wxVERTICAL );
 
-	wxFlexGridSizer* fgSizer12;
-	fgSizer12 = new wxFlexGridSizer( 0, 3, 0, 0 );
-	fgSizer12->SetFlexibleDirection( wxBOTH );
-	fgSizer12->SetNonFlexibleGrowMode( wxFLEX_GROWMODE_SPECIFIED );
-
-	fgSizer12->SetMinSize( FromDIP(wxSize( -1,40 )) );
-
-    // The emblem is the panel artwork: draw it from the SVG at the size it
-    // is shown, the PNG only if that fails.
+    // The emblem is the panel artwork. On its own row, top left; the
+    // autopilot type starts below it.
     wxString dataDir = GetPluginDataDir("raymarine_autopilot_pi") + wxFileName::GetPathSeparator() + _T("data") + wxFileName::GetPathSeparator();
+#if wxCHECK_VERSION(3, 1, 6) && !defined(__OCPN__ANDROID__)
+    // A bundle in logical pixels: wx draws it from the SVG for the screen's
+    // DPI. (A plain bitmap at the DPI's pixel size would be scaled up again.)
+    const wxSize emblemSize(40, 40);
+    wxBitmapBundle emblem = wxBitmapBundle::FromSVGFile(dataDir + _T("RaymarineAuto_panel.svg"), emblemSize);
+    if (!emblem.IsOk()) {
+        wxImage png(dataDir + _T("RaymarineAuto_emblem.png"), wxBITMAP_TYPE_PNG);
+        if (png.IsOk())
+            emblem = wxBitmapBundle(wxBitmap(png.Rescale(emblemSize.x, emblemSize.y, wxIMAGE_QUALITY_HIGH)));
+    }
+#else
+    // Draw it from the SVG at the size it is shown, the PNG only if that fails.
     wxSize emblemSize = FromDIP(wxSize(40, 40));
     wxBitmap emblem = GetBitmapFromSVGFile(dataDir + _T("RaymarineAuto_panel.svg"), emblemSize.x, emblemSize.y);
     if (!emblem.IsOk()) {
@@ -490,25 +562,23 @@ m_Parameterdialog::m_Parameterdialog( wxWindow* parent, wxWindowID id, const wxS
             emblem = wxBitmap(png);
         }
     }
-
+#endif
     m_bitmap1 = new wxStaticBitmap(page, wxID_ANY, emblem, wxDefaultPosition, wxDefaultSize, 0);
-    m_bitmap1->SetFont(wxFont(wxNORMAL_FONT->GetPointSize(), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_NORMAL, false, wxEmptyString));
-    fgSizer12->Add(m_bitmap1, 0, wxALL, 5);
+    bSizer2->Add(m_bitmap1, 0, wxALL, 5);
 
-	m_AutopilotTypeText = new wxStaticText( page, wxID_ANY, _("Autopilot Type  :"), wxDefaultPosition, FromDIP(wxSize( -1,-1 )), 0 );
+	m_AutopilotTypeText = new wxStaticText( page, wxID_ANY, _("Autopilot Type  :"), wxDefaultPosition, wxDefaultSize, 0 );
 	m_AutopilotTypeText->Wrap( -1 );
 	m_AutopilotTypeText->SetFont( wxFont( wxNORMAL_FONT->GetPointSize(), wxFONTFAMILY_DEFAULT, wxFONTSTYLE_NORMAL, wxFONTWEIGHT_BOLD, false, wxEmptyString ) );
-
-	fgSizer12->Add(m_AutopilotTypeText, 0, wxALIGN_CENTER_VERTICAL | wxBOTTOM | wxTOP, 14);
 
 	wxString m_AutopilotTypeChoices[] = { _("Raymarine Seatalk1 Autopilots (S1,S2,S3, ...), connected over NMEA0183/Seatalk1 translater"), _("Raymarine Seatalk1 Autopilot  connected over N2K/SeatalkNG Raymarine E22158 converter"), _("Raymarine EVO Autopilot (connected over N2K / SeatalkNG)"), _("Raymarine EVO Autopilot (connected over Seasmart NMEA0183 $PCDIN)") };
 	int m_AutopilotTypeNChoices = sizeof( m_AutopilotTypeChoices ) / sizeof( wxString );
 	m_AutopilotType = new wxChoice( page, wxID_ANY, wxDefaultPosition, wxDefaultSize, m_AutopilotTypeNChoices, m_AutopilotTypeChoices, 0 );
 	m_AutopilotType->SetSelection( 0 );
-    fgSizer12->Add(m_AutopilotType, 0, wxALIGN_CENTER_VERTICAL | wxALL, 11);
 
-
-	bSizer2->Add( fgSizer12, 0, wxEXPAND, 20 );
+	wxBoxSizer* typeRow = new wxBoxSizer( wxHORIZONTAL );
+	typeRow->Add( m_AutopilotTypeText, 0, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, 5 );
+	typeRow->Add( m_AutopilotType, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 5 );
+	bSizer2->Add( typeRow, 0, wxEXPAND | wxBOTTOM, 5 );
 
 	m_staticline42 = new wxStaticLine( page, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxLI_HORIZONTAL );
 	bSizer2->Add( m_staticline42, 0, wxEXPAND | wxALL, 5 );
@@ -857,18 +927,20 @@ m_Parameterdialog::m_Parameterdialog( wxWindow* parent, wxWindowID id, const wxS
 	outer->Add( m_sdbSizer1, 0, wxALL | wxALIGN_RIGHT, 5 );
 	this->SetSizer( outer );
 
-	// As big as the settings need, but never bigger than the screen.
-	const wxSize screen = ::wxGetDisplaySize();
+	// As big as the settings need, but inside OpenCPN's window, never under
+	// Android's navigation bar or taskbar: a tap on OK or Cancel there goes
+	// to Android, which sends OpenCPN to the background.
+	const wxRect area = ApUsableArea();
 	const wxSize content = bSizer2->CalcMin();
 	const wxSize buttons = m_sdbSizer1->CalcMin();
 	const int scrollbar = FromDIP(wxSize(20, 20)).x;
-	const int w = wxMin(content.x + scrollbar, screen.x * 95 / 100);
-	const int h = wxMin(content.y + buttons.y + scrollbar, screen.y * 90 / 100);
+	const int w = wxMin(content.x + scrollbar, area.width * 95 / 100);
+	const int h = wxMin(content.y + buttons.y + scrollbar, area.height * 90 / 100);
 	page->SetMinSize( wxSize(10, 10) );  // let the page be smaller than its content
 	this->SetSize( w, h );
 	this->Layout();
 	page->FitInside();
-	this->Centre( wxBOTH );
+	this->Move( area.x + (area.width - w) / 2, area.y + (area.height - h) / 2 );
 #else
 	bSizer2->Add( m_sdbSizer1, 1, wxALL, 5 );
 

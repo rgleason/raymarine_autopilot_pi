@@ -354,6 +354,9 @@ void Dlg::OnKlickInDisplay(wxMouseEvent& event)
 	plugin->Standbycommandreceived = TRUE;
 	plugin->NeedCompassCorrection = false;
     plugin->DeActivateAutoCOG();
+#ifdef __OCPN__ANDROID__
+	event.Skip();  // the long-press check needs this press too
+#endif
 }
 
 void Dlg::OnAuto(wxCommandEvent& event)
@@ -543,8 +546,23 @@ void Dlg::OnSelectParameter(wxCommandEvent& event)
 
 void Dlg::OnContextMenu(wxContextMenuEvent& event)
 {
+    ShowContextMenu(wxDefaultPosition);
+}
+
+#ifdef __OCPN__ANDROID__
+void Dlg::OnLongPress(const wxPoint& screenPos)
+{
+    ShowContextMenu(ScreenToClient(screenPos));
+}
+#endif
+
+// pos: in client coordinates, or wxDefaultPosition for the mouse position.
+void Dlg::ShowContextMenu(const wxPoint& pos)
+{
     wxMenu* contextMenu = new wxMenu();
 
+#ifndef __OCPN__ANDROID__
+    // Android draws no title bar to dock away: nothing to choose there.
     if (plugin->DialogStyle)
     {
         contextMenu->Append(1, _("Dock Window"));        
@@ -554,10 +572,11 @@ void Dlg::OnContextMenu(wxContextMenuEvent& event)
         contextMenu->Append(1, _("Undock Window"));       
     }
     contextMenu->AppendSeparator();
+#endif
     contextMenu->Append(0, _("Close Window"));
     contextMenu->AppendSeparator();
     contextMenu->Append(2, _("Preferences..."));
-    PopupMenu(contextMenu);
+    PopupMenu(contextMenu, pos);
 
     delete contextMenu;
 }

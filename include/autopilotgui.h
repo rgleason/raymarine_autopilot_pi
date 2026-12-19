@@ -29,6 +29,7 @@
 #include <wx/checkbox.h>
 #include <wx/stattext.h>
 #include <wx/slider.h>
+#include <wx/timer.h>
 
 ///////////////////////////////////////////////////////////////////////////
 
@@ -39,6 +40,11 @@
 double ApUiScale();
 void ApUiScaleRefresh();
 wxSize ApScaleSize(const wxSize& size);
+#ifdef __OCPN__ANDROID__
+// The screen area OpenCPN's window covers, in screen coordinates. Android's
+// navigation bar and taskbar take the rest: a tap there goes to Android.
+wxRect ApUsableArea();
+#endif
 
 ///////////////////////////////////////////////////////////////////////////////
 /// Class m_dialog
@@ -110,6 +116,15 @@ class m_dialog : public wxDialog
 		void MoveOnScreen(wxPoint pos);
 		bool m_dragging;
 		wxPoint m_dragPos, m_dragMouse;
+		// Android sends no context-menu event: a long press on the display
+		// or the title stands in for the right click.
+		virtual void OnLongPress(const wxPoint& screenPos) {}
+		void OnDisplayMouse(wxMouseEvent& event);
+		void StartLongPress(const wxPoint& screenPos);
+		void TrackLongPress(const wxPoint& screenPos);
+		void OnLongPressTimer(wxTimerEvent& event);
+		wxTimer m_longPress;
+		wxPoint m_pressPos;
 
 	public:
 #endif
