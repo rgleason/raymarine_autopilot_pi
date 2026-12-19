@@ -148,7 +148,7 @@ public:
       void DisableN2KEvents();
       void StartDialog();   // make and maybe show the dialog after Init()
       void MakeDialog();
-      void RemoveDialog();
+      void RemoveDialog(bool now = false);
       void GetParameterResponse(int Value);
       void GetParameterWindTrim(int Value);
       void GetParameterRudderGain(int Value);

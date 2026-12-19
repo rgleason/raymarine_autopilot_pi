@@ -303,15 +303,24 @@ void raymarine_autopilot_pi::MakeDialog()
     m_pDialog->Move(wxPoint(m_route_dialog_x, m_route_dialog_y));
 }
 
-// Hide the dialog and let wx delete it once no event of its own is running.
-void raymarine_autopilot_pi::RemoveDialog()
+// Remove the control dialog.
+// now == false: hide it and let wx delete it once no event of its own is
+// running. Needed when Preferences was opened from the dialog's own menu.
+// now == true: delete it at once. DeInit() must: when the plugin is disabled
+// in the Plugin List, OpenCPN unloads the plugin's DLL right after DeInit(),
+// and a deferred delete would then run the dialog's destructor from unloaded
+// code (crash in wxAppConsoleBase::DeletePendingObjects).
+void raymarine_autopilot_pi::RemoveDialog(bool now)
 {
     if (m_pDialog == NULL)
         return;
     Dlg* dlg = m_pDialog;
     m_pDialog = NULL;
     dlg->Hide();
-    dlg->Destroy();
+    if (now)
+        delete dlg;
+    else
+        dlg->Destroy();
 }
 
 bool raymarine_autopilot_pi::EnableEVOEvents(bool interactive)
@@ -373,7 +382,7 @@ bool raymarine_autopilot_pi::DeInit(void)
             wxPoint p = m_pDialog->GetPosition();
             SetCalculatorDialogX(p.x);
             SetCalculatorDialogY(p.y);
-            RemoveDialog();
+            RemoveDialog(true);  // the DLL may be unloaded right after DeInit()
             if (m_leftclick_tool_id != -1)
                 SetToolbarItemState( m_leftclick_tool_id, m_bShowautopilot );
       }
