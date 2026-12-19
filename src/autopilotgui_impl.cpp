@@ -36,6 +36,18 @@
 ParameterDialog::ParameterDialog(raymarine_autopilot_pi* p, wxWindow* parent, wxWindowID id, const wxString& title, const wxPoint& pos, const wxSize& size, long style) : m_Parameterdialog(parent, id, title, pos, size, style)
 {
 	ptoPlugin = p;
+	Bind(wxEVT_BUTTON, &ParameterDialog::OnOK, this, wxID_OK);
+}
+
+// A changed autopilot type needs OpenCPN restarted. Say so while this dialog
+// is still up, with the message on top of it: shown after it, on Android the
+// message could end up under the closing dialog and block every tap.
+void ParameterDialog::OnOK(wxCommandEvent& event)
+{
+	const int type = m_AutopilotType->GetSelection();
+	if (ptoPlugin && type != ptoPlugin->AutoPilotType)
+		ptoPlugin->ShowRestartMessage(this, type == EVO && !ptoPlugin->HasN2kConnection());
+	event.Skip();  // then close with wxID_OK as usual
 }
 
 void ParameterDialog::OnStandbyCounterReset(wxCommandEvent& event)

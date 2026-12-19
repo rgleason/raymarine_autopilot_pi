@@ -112,7 +112,9 @@ public:
 //    The required override PlugIn Methods
       int GetToolbarToolCount(void);
 	  void ShowPreferencesDialog(wxWindow* parent);
-	  void ShowRestartMessage(bool noN2k);
+	  // Tell the user to restart OpenCPN after the autopilot type changed.
+	  void ShowRestartMessage(wxWindow* parent, bool noN2k);
+	  bool HasN2kConnection() const { return pHandleN2k != NULL; }
       void OnToolbarToolCallback(int id);
 
 //    Optional plugin overrides

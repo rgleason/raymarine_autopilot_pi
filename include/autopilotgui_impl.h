@@ -48,6 +48,7 @@ public:
     void OnChangeValueToLast(wxCommandEvent& event);
     void OnAutoCogchange(wxCommandEvent& event);
 private:
+	void OnOK(wxCommandEvent& event);
 	raymarine_autopilot_pi* ptoPlugin;
 };
 	

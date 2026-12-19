@@ -817,21 +817,21 @@ void raymarine_autopilot_pi::ShowPreferencesDialog(wxWindow* parent)
         dialog->m_maxchangehdg->Enable(false);
         dialog->m_maxchangehdgtext->Enable(false);
     }
-	bool typeChanged = false;  // OpenCPN must be restarted
-	bool noN2k = false;        // EVO chosen without an N2K connection
-	if (dialog->ShowModal() == wxID_OK)
+	const int result = dialog->ShowModal();
+	dialog->Hide();  // off the screen before anything else happens
+	if (result == wxID_OK)
 	{
         int OldAutoPilotType = AutoPilotType;
         AutoPilotType = dialog->m_AutopilotType->GetSelection();
         if (OldAutoPilotType != AutoPilotType)
         {
-            typeChanged = true;
+            // The restart message was shown when OK was pressed.
             // EVO and Seatalk1-over-N2K both listen to PGN 126720:
             // drop both, then add the new type's events.
             DisableEVOEvents();
             DisableSMARTPILOTN2KEvents();
             if (AutoPilotType == EVO)
-                noN2k = !EnableEVOEvents(false);  // told below, not here
+                EnableEVOEvents(false);  // the OK message covers a missing N2K
             else if (AutoPilotType == SMARTPILOTN2K)
                 EnableSMARTPILOTN2KEvents();
 #ifdef __OCPN__ANDROID__
@@ -889,21 +889,17 @@ void raymarine_autopilot_pi::ShowPreferencesDialog(wxWindow* parent)
 		}
 		SaveConfig();
 	}
-	delete dialog;
-	// Tell the user once the Preferences dialog is gone, whether or not the
-	// control dialog is open. Shown from the event loop, so on Android it
-	// does not end up behind the closing dialog.
-	if (typeChanged)
-		CallAfter(&raymarine_autopilot_pi::ShowRestartMessage, noN2k);
+	// As OpenCPN's own plugins do: wx deletes it once its events are done.
+	dialog->Destroy();
 }
 
-void raymarine_autopilot_pi::ShowRestartMessage(bool noN2k)
+void raymarine_autopilot_pi::ShowRestartMessage(wxWindow* parent, bool noN2k)
 {
     wxString msg;
     if (noN2k)
         msg = _("For use EVO Pilot, define NMEA2000/SeatalkNG connection and restart OpenCPN") + wxT("\n\n");
     msg += _("The autopilot type has been changed.\nClose OpenCPN and start it again before using the autopilot.");
-    OCPNMessageBox_PlugIn(GetOCPNCanvasWindow(), msg, _("Raymarine Autopilot"), wxOK | wxICON_WARNING);
+    OCPNMessageBox_PlugIn(parent, msg, _("Raymarine Autopilot"), wxOK | wxICON_WARNING);
 }
 
 void raymarine_autopilot_pi::SetAutopilotparametersChangeable()
