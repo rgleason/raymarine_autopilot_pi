@@ -70,7 +70,7 @@ set(LONG_DESCRIPTION "Control Raymarine Autopilot using a NMEA0183 to ST1 Conver
 
 set(VERSION_MAJOR "2")
 set(VERSION_MINOR "5")
-set(VERSION_PATCH "5")
+set(VERSION_PATCH "6")
 set(VERSION_TWEAK "0")
 set(VERSION_DATE  "18/12/2026")#DD/MM/YYYY format
 set(OCPN_MIN_VERSION "ov58")
@@ -263,6 +263,25 @@ add_definitions(-DTIXML_USE_STL)
 # Needed for android builds
 if (QT_ANDROID)
   include_directories(BEFORE ${qt_android_include})
+  # Link the compiler's runtime helpers into the plugin itself. The N2K
+  # library's long double constants (N2kMessages.h: RadToDeg, DegToRad, ...)
+  # need __extenddftf2, __multf3, __divtf3 and __trunctfdf2 on arm64. The
+  # libgorp.so stub in OCPNAndroidCommon (NDK r20) exports them, so without
+  # this the linker imports them from it; current OpenCPN for Android does
+  # not export them and dlopen() rejects the plugin. This must come before
+  # libgorp.so (linked in PluginInstall) on the link line.
+  execute_process(
+    COMMAND ${CMAKE_CXX_COMPILER} ${CMAKE_CXX_COMPILE_OPTIONS_TARGET}${CMAKE_CXX_COMPILER_TARGET}
+            -print-libgcc-file-name
+    OUTPUT_VARIABLE _ap_rt_builtins
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+  )
+  if (EXISTS "${_ap_rt_builtins}")
+    message(STATUS "${CMLOC}Linking compiler runtime: ${_ap_rt_builtins}")
+    target_link_libraries(${PACKAGE_NAME} "${_ap_rt_builtins}")
+  else ()
+    message(WARNING "${CMLOC}Compiler runtime not found: '${_ap_rt_builtins}'")
+  endif ()
 endif (QT_ANDROID)
 
 ## Needed for all builds Do not change - needed to build app -------------##

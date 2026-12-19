@@ -92,4 +92,20 @@ cmake -DCMAKE_TOOLCHAIN_FILE=cmake/android-aarch64-toolchain.cmake \
 
 make VERBOSE=1
 
+# Fail if the plugin still needs compiler runtime helpers (e.g. __extenddftf2)
+# from outside: OpenCPN on Android does not export them, and dlopen() rejects
+# the plugin when they are undefined.
+nm_tool=$(ls /opt/android/ndk/toolchains/llvm/prebuilt/*/bin/llvm-nm | head -1)
+for so in $(find . -name 'lib*_pi.so'); do
+  missing=$("$nm_tool" -D --undefined-only "$so" \
+    | awk '{print $NF}' \
+    | grep -E '^__(extend|trunc|add|sub|mul|div|neg|pow|cmp|eq|ne|lt|le|gt|ge|unord)[a-z]*(tf|xf)[a-z]*[0-9]$|^__(fix|fixuns)(tf|xf)[sdt]i$|^__float(un)?[sdt]i(tf|xf)$' \
+    || true)
+  if [ -n "$missing" ]; then
+    echo "ERROR: $so has unresolved compiler runtime symbols:"
+    echo "$missing"
+    exit 1
+  fi
+done
+
 make package
